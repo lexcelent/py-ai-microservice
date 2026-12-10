@@ -35,6 +35,8 @@ class LLMClient:
         self._client = OpenAI(
             base_url=str(settings.base_url),
             api_key=settings.llm_api_key.get_secret_value(),
+            timeout=settings.request_timeout,
+            max_retries=0,
         )
 
     def generate(self, messages: list[Message]) -> LLMResult:
@@ -86,4 +88,7 @@ class LLMClient:
         )
 
         return res
+    
+    def close(self) -> None:
+        self._client.close()
     

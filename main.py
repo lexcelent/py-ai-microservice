@@ -27,11 +27,14 @@ def main() -> None:
     service = Service(client)
 
     # ready to work
-    run_console(
-        service=service,
-        app_env=settings.app_env,
-        configured_model=settings.model,
-    )
+    try:
+        run_console(
+            service=service,
+            app_env=settings.app_env,
+            configured_model=settings.model,
+        )
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":

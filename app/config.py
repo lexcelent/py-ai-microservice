@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     temperature: float = Field(validation_alias="TEMPERATURE", default=0.2, ge=0.0, le=1.0)
     max_output_tokens: int = Field(validation_alias="MAX_OUTPUT_TOKENS", default=80, gt=0)
     
+    request_timeout: float = Field(validation_alias="REQUEST_TIMEOUT", default=30.0, gt=0.0)
+
     app_env: Literal["dev", "test", "prod"] = Field(validation_alias="APP_ENV", default="dev")
 
     model_config = SettingsConfigDict(

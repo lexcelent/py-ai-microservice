@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     max_output_tokens: int = Field(validation_alias="MAX_OUTPUT_TOKENS", default=80, gt=0)
     
     request_timeout: float = Field(validation_alias="REQUEST_TIMEOUT", default=30.0, gt=0.0)
+    max_retries: int = Field(validation_alias="MAX_RETRIES", default=2, ge=0, le=5)
 
     app_env: Literal["dev", "test", "prod"] = Field(validation_alias="APP_ENV", default="dev")
 

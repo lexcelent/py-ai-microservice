@@ -1,7 +1,7 @@
 from app.prompts.template import PromptTemplate
 
 
-SUMMARY_PROMPT = PromptTemplate(
+SUMMARY_PROMPT_V1_0_0 = PromptTemplate(
     prompt_id="summary",
     version="1.0.0",
     body="""

@@ -1,12 +1,9 @@
-from time import perf_counter
-from typing import Any
-
 from pydantic import ValidationError
 
 # modules
 from app.config import Settings
 from app.llm.client import LLMClient
-from app.service import Service
+from app.services.chat import ChatService
 from app.console import run_console
 
 
@@ -24,7 +21,7 @@ def main() -> None:
     
     # build client
     client = LLMClient(settings)
-    service = Service(client)
+    service = ChatService(client)
 
     # ready to work
     try:

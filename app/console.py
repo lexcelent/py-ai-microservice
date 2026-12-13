@@ -5,6 +5,13 @@ from app.services.chat import (
 )
 
 
+# macOS fix unicode error
+try:
+    import readline
+except ImportError:
+    pass
+
+
 def print_usage(result: ChatReply) -> None:
     if result.total_tokens is None:
         print("Провайдер не вернул статистику токенов.")
@@ -15,11 +22,7 @@ def print_usage(result: ChatReply) -> None:
     print(f"Всего токенов: {result.total_tokens}")
 
 
-def run_console(
-        service: ChatService,
-        app_env: str,
-        configured_model: str,
-) -> None:
+def run_console(service: ChatService, app_env: str, configured_model: str) -> None:
     print(f"Окружение: {app_env}")
     print(f"Настроенная модель: {configured_model}")
     print("Для выхода введите /exit.")
@@ -40,3 +43,4 @@ def run_console(
         print(f"Время ответа: {result.elapsed_seconds:.2f} с")
         print_usage(result)
         print(f"ID ответа: {result.response_id}")
+        print(f"Сообщений в истории: {result.history_messages}")

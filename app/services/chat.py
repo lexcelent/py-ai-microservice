@@ -2,6 +2,10 @@ from dataclasses import dataclass, field
 from threading import Lock
 from time import perf_counter
 
+from app.services.chat_history import (
+    ChatHistoryError,
+    SlidingWindowHistory
+)
 from app.llm.client import LLMClient, Message
 from app.llm.errors import LLMClientError
 from app.prompts.chat import CHAT_PROMPT
@@ -19,6 +23,9 @@ class ChatReply:
     text: str
     session_id: str
     history_messages: int
+    context_history_messages: int
+    removed_history_messages: int
+    estimated_prompt_tokens: int
     model: str
     prompt_id: str
     prompt_version: str
@@ -36,10 +43,15 @@ class ChatSession:
 
 
 class ChatService:
-    def __init__(self, llm_client: LLMClient) -> None:
+    def __init__(self, llm_client: LLMClient, history_policy: SlidingWindowHistory) -> None:
         self._llm_client = llm_client
         self._sessions: dict[str, ChatSession] = {}
         self._sessions_lock = Lock()
+
+        # определяет как обрабатывать историю сообщений.
+        # если объем сообщений большой, то нужно этот объем как-то сокращать.
+        # этим и занимается history_policy
+        self._history_policy = history_policy
 
     def reply(self, session_id: str, user_text: str) -> ChatReply:
         session_key = self._normalize_session_id(session_id)
@@ -52,15 +64,21 @@ class ChatService:
 
         # защищаем порядок сообщений внутри одного диалога
         with session.lock:
+            developer_message = self._build_developer_message()
             user_message = self._build_user_message(text)
-            messages = self._build_messages(
-                history=session.messages,
-                user_message=user_message,
-            )
+
+            try:
+                prepared = self._history_policy.prepare(
+                    developer_message=developer_message,
+                    history=session.messages,
+                    user_message=user_message,
+                )
+            except ChatHistoryError as err:
+                raise ChatServiceError(f"Не удалось подготовить историю: {err}") from err
 
             started_at = perf_counter()
             try:
-                llm_result = self._llm_client.generate(messages)
+                llm_result = self._llm_client.generate(prepared.messages)
             except LLMClientError as error:
                 raise ChatServiceError(
                     f"Не удалось получить ответ модели: {error}"
@@ -89,6 +107,9 @@ class ChatService:
             text=reply_text,
             session_id=session_key,
             history_messages=history_messages,
+            context_history_messages=prepared.context_history_messages,
+            removed_history_messages=prepared.removed_history_messages,
+            estimated_prompt_tokens=prepared.estimated_tokens,
             model=llm_result.model,
             prompt_id=CHAT_PROMPT.prompt_id,
             prompt_version=CHAT_PROMPT.version,
@@ -130,17 +151,13 @@ class ChatService:
         if not session_key:
             raise ChatServiceError("Session ID не должен быть пустым.")
         return session_key
-
+    
     @staticmethod
-    def _build_messages(history: list[Message], user_message: Message,) -> list[Message]:
-        return [
-            {
-                "role": "developer",
-                "content": CHAT_INSTRUCTION,
-            },
-            *history,
-            user_message,
-        ]
+    def _build_developer_message() -> Message:
+        return {
+            "role": "developer",
+            "content": CHAT_INSTRUCTION,
+        }
     
     @staticmethod
     def _build_user_message(user_text: str) -> Message:

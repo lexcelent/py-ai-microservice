@@ -5,19 +5,21 @@ from app.prompts.template import (
 from app.prompts.chat.v1_0_0 import (
     CHAT_PROMPT_V1_0_0,
 )
+from app.prompts.chat.v1_1_0 import (
+    CHAT_PROMPT_V1_1_0,
+)
 
 
-ACTIVE_CHAT_VERSION = "1.0.0"
+ACTIVE_CHAT_VERSION = "1.1.0"
 
 
 _CHAT_PROMPTS: dict[str, PromptTemplate] = {
     CHAT_PROMPT_V1_0_0.version: CHAT_PROMPT_V1_0_0,
+    CHAT_PROMPT_V1_1_0.version: CHAT_PROMPT_V1_1_0,
 }
 
 
-def get_chat_prompt(
-    version: str | None = None,
-) -> PromptTemplate:
+def get_chat_prompt(version: str | None = None) -> PromptTemplate:
     selected_version = (
         ACTIVE_CHAT_VERSION
         if version is None

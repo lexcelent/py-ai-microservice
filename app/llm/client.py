@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from collections.abc import Generator
+from time import monotonic
 
 import openai
 from openai import OpenAI
@@ -7,6 +9,7 @@ from app.config import Settings
 from app.llm.errors import (
     LLMAccessError,
     LLMBalanceError,
+    LLMClientError,
     LLMConnectionError,
     LLMProviderError,
     LLMRateLimitError,
@@ -29,6 +32,24 @@ class LLMResult:
     response_id: str
 
 
+@dataclass(frozen=True)
+class LLMTextDelta:
+    text: str
+
+
+@dataclass(frozen=True)
+class LLMStreamCompleted:
+    model: str
+    finish_reason: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_tokens: int | None
+    response_id: str
+
+
+LLMStreamEvent = LLMTextDelta | LLMStreamCompleted
+
+
 class LLMClient:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -42,27 +63,130 @@ class LLMClient:
     def generate(self, messages: list[Message]) -> LLMResult:
         try:
             return self._generate(messages)
-        except openai.AuthenticationError as err:
-            raise LLMAccessError("Провайдер отклонил API-ключ.", request_id=err.request_id) from err
-        except openai.PermissionDeniedError as err:
-            raise LLMAccessError("Недостаточно прав для обращения к модели.", request_id=err.request_id) from err
-        except (openai.BadRequestError, openai.NotFoundError, openai.UnprocessableEntityError) as err:
-            raise LLMRequestError("Провайдер отклонил модель или параметры запроса.", request_id=err.request_id) from err
-        except openai.RateLimitError as err:
-            raise LLMRateLimitError("Достигнуто ограничение частоты или квоты.", request_id=err.request_id) from err
-        except openai.APITimeoutError as err:
-            raise LLMTimeoutError("Провайдер не ответил за отведенное время.") from err
-        except openai.APIConnectionError as err:
-            raise LLMConnectionError("Не удалось соединиться с провайдером") from err
-        except openai.APIResponseValidationError as err:
-            raise LLMProviderError("Провайдер вернул ответ неожиданного формата.") from err
-        except openai.APIStatusError as err:
-            if err.status_code == 402:
-                raise LLMBalanceError("Недостаточно средств на балансе.", request_id=err.request_id) from err
-            raise LLMProviderError(f"Провайдер вернул HTTP {err.status_code}.", request_id=err.request_id) from err
         except openai.APIError as err:
-            raise LLMProviderError("Неизвестная ошибка провайдера") from err
+            raise self._convert_error(err) from err
     
+    def stream(self, messages: list[Message]) -> Generator[LLMStreamEvent, None, None]:
+        try:
+            yield from self._stream(messages)
+        except openai.APIError as err:
+            raise self._convert_error(err) from err
+
+    def _stream(self,messages: list[Message]) -> Generator[LLMStreamEvent, None, None]:
+        stream = self._client.chat.completions.create(
+            model=self._settings.model,
+            messages=messages,
+            temperature=self._settings.temperature,
+            max_completion_tokens=self._settings.max_output_tokens,
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+
+        started_at = monotonic()
+        model: str | None = None
+        finish_reason: str | None = None
+        response_id: str | None = None
+        prompt_tokens: int | None = None
+        completion_tokens: int | None = None
+        total_tokens: int | None = None
+
+        try:
+            for chunk in stream:
+                if monotonic() - started_at > self._settings.stream_timeout:
+                    raise LLMTimeoutError("Поток не завершился за отведенное время.")
+
+                model = chunk.model
+                response_id = chunk.id
+
+                if chunk.usage is not None:
+                    prompt_tokens = chunk.usage.prompt_tokens
+                    completion_tokens = chunk.usage.completion_tokens
+                    total_tokens = chunk.usage.total_tokens
+
+                if not chunk.choices:
+                    continue
+
+                choice = chunk.choices[0]
+                if choice.finish_reason is not None:
+                    finish_reason = choice.finish_reason
+
+                text = choice.delta.content
+                if text:
+                    yield LLMTextDelta(text=text)
+        finally:
+            stream.close()
+
+        if model is None or response_id is None:
+            raise LLMProviderError(
+                "Провайдер завершил поток без метаданных."
+            )
+
+        yield LLMStreamCompleted(
+            model=model,
+            finish_reason=finish_reason,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            response_id=response_id,
+        )
+
+    @staticmethod
+    def _convert_error(error: openai.APIError) -> LLMClientError:
+        request_id = getattr(error, "request_id", None)
+
+        if isinstance(error, openai.AuthenticationError):
+            return LLMAccessError(
+                "Провайдер отклонил API-ключ.",
+                request_id=request_id,
+            )
+        if isinstance(error, openai.PermissionDeniedError):
+            return LLMAccessError(
+                "Недостаточно прав для обращения к модели.",
+                request_id=request_id,
+            )
+        if isinstance(
+            error,
+            (
+                openai.BadRequestError,
+                openai.NotFoundError,
+                openai.UnprocessableEntityError,
+            ),
+        ):
+            return LLMRequestError(
+                "Провайдер отклонил модель или параметры запроса.",
+                request_id=request_id,
+            )
+        if isinstance(error, openai.RateLimitError):
+            return LLMRateLimitError(
+                "Достигнуто ограничение частоты или квоты.",
+                request_id=request_id,
+            )
+        if isinstance(error, openai.APITimeoutError):
+            return LLMTimeoutError(
+                "Провайдер не ответил за отведенное время."
+            )
+        if isinstance(error, openai.APIConnectionError):
+            return LLMConnectionError(
+                "Не удалось соединиться с провайдером."
+            )
+        if isinstance(error, openai.APIResponseValidationError):
+            return LLMProviderError(
+                "Провайдер вернул ответ неожиданного формата."
+            )
+        if isinstance(error, openai.APIStatusError):
+            if error.status_code == 402:
+                return LLMBalanceError(
+                    "Недостаточно средств на балансе ProxyAPI.",
+                    request_id=request_id,
+                )
+            return LLMProviderError(
+                f"Провайдер вернул HTTP {error.status_code}.",
+                request_id=request_id,
+            )
+        return LLMProviderError(
+            "SDK сообщил о неизвестной ошибке провайдера."
+        )
+
     def _generate(self, messages: list[Message]) -> LLMResult:
         response = self._client.chat.completions.create(
             model=self._settings.model,

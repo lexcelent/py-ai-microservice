@@ -10,6 +10,9 @@ from app.llm.client import (
     Message,
 )
 
+from app.prompts.chat import CHAT_PROMPT
+from app.prompts.template import PromptTemplate
+
 from app.services.chat_history import (
     ChatHistoryError,
     SlidingWindowHistory
@@ -21,9 +24,6 @@ from app.services.conversation_summary import (
 
 from app.llm.errors import LLMClientError
 from app.prompts.chat import CHAT_PROMPT
-
-
-CHAT_INSTRUCTION = CHAT_PROMPT.render()
 
 
 class ChatServiceError(RuntimeError):
@@ -76,11 +76,15 @@ class ChatService:
         llm_client: LLMClient,
         history_policy: SlidingWindowHistory,
         summary_service: ConversationSummaryService,
+        prompt: PromptTemplate = CHAT_PROMPT,
     ) -> None:
         self._llm_client = llm_client
         self._summary_service = summary_service
         self._sessions: dict[str, ChatSession] = {}
         self._sessions_lock = Lock()
+
+        self._prompt = prompt
+        self._chat_instruction = prompt.render()
 
         # определяет как обрабатывать историю сообщений.
         # если объем сообщений большой, то нужно этот объем как-то сокращать.
@@ -215,8 +219,8 @@ class ChatService:
                 removed_history_messages=prepared.removed_history_messages,
                 estimated_prompt_tokens=prepared.estimated_tokens,
                 model=llm_completed.model,
-                prompt_id=CHAT_PROMPT.prompt_id,
-                prompt_version=CHAT_PROMPT.version,
+                prompt_id=self._prompt.prompt_id,
+                prompt_version=self._prompt.version,
                 elapsed_seconds=elapsed_seconds,
                 prompt_tokens=llm_completed.prompt_tokens,
                 completion_tokens=llm_completed.completion_tokens,
@@ -261,11 +265,10 @@ class ChatService:
             raise ChatServiceError("Session ID не должен быть пустым.")
         return session_key
     
-    @staticmethod
-    def _build_developer_message() -> Message:
+    def _build_developer_message(self) -> Message:
         return {
             "role": "developer",
-            "content": CHAT_INSTRUCTION,
+            "content": self._chat_instruction,
         }
     
     @staticmethod

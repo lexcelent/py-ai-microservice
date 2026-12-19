@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 from collections.abc import Generator
 from time import monotonic
+from typing import Any
 
 import openai
 from openai import OpenAI
+from openai.types.chat import ChatCompletion
 
 from app.config import Settings
 from app.llm.errors import (
@@ -19,11 +21,12 @@ from app.llm.errors import (
 
 
 Message = dict[str, str]
-
+JsonSchema = dict[str, Any]
 
 @dataclass(frozen=True)
 class LLMResult:
     text: str | None
+    refusal: str | None
     model: str
     finish_reason: str | None
     prompt_tokens: int | None
@@ -61,11 +64,28 @@ class LLMClient:
         )
 
     def generate(self, messages: list[Message]) -> LLMResult:
+        """Запрос с обычным текстовым ответом"""
         try:
             return self._generate(messages)
         except openai.APIError as err:
             raise self._convert_error(err) from err
     
+    def generate_structured(
+            self,
+            messages: list[Message],
+            schema_name: str,
+            schema: JsonSchema,
+    ) -> LLMResult:
+        """Запросить структурированный результат"""
+        try:
+            return self._generate_structured(
+                messages=messages,
+                schema_name=schema_name,
+                schema=schema,
+            )
+        except openai.APIError as err:
+            raise self._convert_error(err) from err
+
     def stream(self, messages: list[Message]) -> Generator[LLMStreamEvent, None, None]:
         try:
             yield from self._stream(messages)
@@ -195,23 +215,58 @@ class LLMClient:
             max_completion_tokens=self._settings.max_output_tokens,
         )
 
-        if not response.choices:
-            raise LLMProviderError("Провайдер вернул ответ без вариантов продолжения.")
+        return self._to_result(response)
 
+    def _generate_structured(
+            self,
+            messages: list[Message],
+            schema_name: str,
+            schema: JsonSchema,
+    ) -> LLMResult:
+        """Запрос с структурированным форматом"""
+        response = self._client.chat.completions.create(
+            model=self._settings.model,
+            messages=messages,
+            temperature=self._settings.temperature,
+            max_completion_tokens=self._settings.max_output_tokens,
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema_name,
+                    "strict": True,
+                    "schema": schema,
+                }
+            }
+        )
+
+        return self._to_result(response)
+
+    @staticmethod
+    def _to_result(response: ChatCompletion) -> LLMResult:
+        if not response.choices:
+            raise LLMProviderError(
+                "Провайдер вернул ответ без вариантов продолжения."
+            )
+        
         choice = response.choices[0]
         usage = response.usage
 
-        res = LLMResult(
+        return LLMResult(
             text=choice.message.content,
+            refusal=choice.message.refusal,
             model=response.model,
             finish_reason=choice.finish_reason,
-            prompt_tokens=usage.prompt_tokens if usage is not None else None,
-            completion_tokens=usage.completion_tokens if usage is not None else None,
-            total_tokens=usage.total_tokens if usage is not None else None,
+            prompt_tokens=(
+                usage.prompt_tokens if usage is not None else None
+            ),
+            completion_tokens=(
+                usage.completion_tokens if usage is not None else None
+            ),
+            total_tokens=(
+                usage.total_tokens if usage is not None else None
+            ),
             response_id=response.id,
         )
-
-        return res
     
     def close(self) -> None:
         self._client.close()
